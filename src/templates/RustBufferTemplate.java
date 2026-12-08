@@ -117,15 +117,15 @@ public final class ForeignBytes {
 
 package {{ config.package_name() }};
 
-// Lowers `&[u8]` / `[ByRef] bytes` arguments, which Rust borrows for the duration of the call
-// rather than taking ownership of a RustBuffer.
+// Lowers `&[u8]` / `[ByRef] bytes` and `&mut [u8]` / `[ByMutRef] bytes` arguments, which Rust
+// borrows for the duration of the call rather than taking ownership of a RustBuffer.
 //
-// Only `lower` is reachable: zero-copy bytes flow foreign -> Rust in argument position only, so a
-// borrow can never be lifted or serialized. `FfiConverter` is implemented anyway so the compiler
-// enforces the full set.
+// Only `lower` and `lowerMut` are reachable: zero-copy bytes flow foreign -> Rust in argument
+// position only, so a borrow can never be lifted or serialized. `FfiConverter` is implemented
+// anyway so the compiler enforces the full set.
 //
-// The buffer must not be mutated by another thread while a call is in flight, since Rust is reading
-// it directly.
+// Rust accesses the buffer directly, so no other thread may write to it while a call is in
+// flight, nor read it during a `&mut [u8]` call.
 public enum FfiConverterByRefBytes implements FfiConverter<java.nio.ByteBuffer, java.lang.foreign.MemorySegment> {
     INSTANCE;
 
@@ -149,6 +149,17 @@ public enum FfiConverterByRefBytes implements FfiConverter<java.nio.ByteBuffer, 
             ? java.lang.foreign.MemorySegment.NULL
             : java.lang.foreign.MemorySegment.ofBuffer(value));
         return fb;
+    }
+
+    // `&mut [u8]`: Rust writes through the raw address, where the JVM's read-only check never
+    // sees it.
+    public java.lang.foreign.MemorySegment lowerMut(java.nio.ByteBuffer value) {
+        if (value.isReadOnly()) {
+            throw new java.lang.IllegalArgumentException(
+                "UniFFI zero-copy &mut [u8] requires a writable ByteBuffer, since Rust writes "
+                + "into it in place.");
+        }
+        return lower(value);
     }
 
     @Override

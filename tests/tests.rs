@@ -9,7 +9,9 @@ use std::io::{Read, Write};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
-use uniffi_bindgen::{BindgenLoader, BindgenPaths, BindgenPathsLayer, GlobalConfig};
+use uniffi_bindgen::{
+    BindgenLoader, BindgenPaths, BindgenPathsLayer, CargoMetadataOptions, GlobalConfig,
+};
 use uniffi_bindgen_java::{GenerateOptions, generate};
 use uniffi_testing::UniFFITestHelper;
 
@@ -25,12 +27,30 @@ impl BindgenPathsLayer for ConfigOverrideLayer {
     }
 }
 
+/// What the bindings under test are generated from.
+enum BindingsSource {
+    Library,
+    RustSources,
+}
+
 /// Run the test fixtures from UniFFI
 fn run_test(fixture_name: &str, test_file: &str) -> Result<()> {
+    run_test_from(fixture_name, test_file, BindingsSource::Library)
+}
+
+fn run_test_from(
+    fixture_name: &str,
+    test_file: &str,
+    bindings_source: BindingsSource,
+) -> Result<()> {
     let test_path = Utf8Path::new(".").join("tests").join(test_file);
     let test_helper = UniFFITestHelper::new(fixture_name)?;
-    let out_dir = test_helper.create_out_dir(env!("CARGO_TARGET_TMPDIR"), &test_path)?;
     let cdylib_path = test_helper.cdylib_path()?;
+    let source = match bindings_source {
+        BindingsSource::Library => cdylib_path.clone(),
+        BindingsSource::RustSources => Utf8PathBuf::from(format!("src:{fixture_name}")),
+    };
+    let out_dir = test_helper.create_out_dir(env!("CARGO_TARGET_TMPDIR"), &test_path)?;
 
     // This whole block in designed to create a new TOML file if there is one in the fixture or a uniffi-extras.toml as a sibling of the test. The extras
     // will be concatenated to the end of the base with extra if available.
@@ -75,14 +95,14 @@ fn run_test(fixture_name: &str, test_file: &str) -> Result<()> {
             path: config_path.clone(),
         });
     }
-    paths.add_cargo_metadata_layer(false)?;
+    paths.add_cargo_metadata_layer(CargoMetadataOptions::default())?;
     let loader = BindgenLoader::new(paths, GlobalConfig::default());
 
     // generate the fixture bindings
     generate(
         &loader,
         &GenerateOptions {
-            source: cdylib_path.clone(),
+            source,
             out_dir: out_dir.clone(),
             format: true,
             crate_filter: None,
@@ -175,7 +195,7 @@ fn run_test_with_library_override(
     let cdylib_path = test_helper.cdylib_path()?;
 
     let mut paths = BindgenPaths::default();
-    paths.add_cargo_metadata_layer(false)?;
+    paths.add_cargo_metadata_layer(CargoMetadataOptions::default())?;
     let loader = BindgenLoader::new(paths, GlobalConfig::default());
 
     generate(
@@ -405,6 +425,8 @@ fixture_tests! {
     (test_async_lifecycle, "uniffi-fixture-async-lifecycle", "scripts/TestAsyncLifecycle/TestAsyncLifecycle.java"),
     (test_zero_copy, "uniffi-fixture-zero-copy", "scripts/TestZeroCopy.java"),
     (test_name_collisions, "uniffi-fixture-name-collisions", "scripts/TestNameCollisions.java"),
+    (test_call_status, "uniffi-fixture-call-status", "scripts/TestCallStatus.java"),
+    (test_call_shapes, "uniffi-fixture-call-shapes", "scripts/TestCallShapes.java"),
 }
 
 #[test]
@@ -413,5 +435,14 @@ fn test_library_override_absolute_path() -> Result<()> {
         "uniffi-example-arithmetic",
         "scripts/TestArithmetic.java",
         "arithmetic",
+    )
+}
+
+#[test]
+fn test_bindings_from_rust_sources() -> Result<()> {
+    run_test_from(
+        "uniffi-fixture-zero-copy",
+        "scripts/TestRustSources.java",
+        BindingsSource::RustSources,
     )
 }

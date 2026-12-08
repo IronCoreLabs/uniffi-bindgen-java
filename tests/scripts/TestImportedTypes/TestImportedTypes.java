@@ -41,6 +41,36 @@ public class TestImportedTypes {
     // assert ImportedTypesLib.getImportedGuid(new Guid("guid")).equals(new Guid("guid"));
     assert ImportedTypesLib.getImportedOuid(new Ouid("ouid")).equals(new Ouid("ouid"));
 
+    // Custom types over user-defined types: an object and a record.
+    try (var inner = new InnerObject()) {
+      assert ExtTypesCustom.getNestedObject(new NestedObject(inner)).value() != null;
+    }
+    var nestedRecord = new NestedRecord(new InnerRecord(7));
+    assert ExtTypesCustom.getNestedRecord(nestedRecord).equals(nestedRecord);
+
+    // Lifting a Guid argument can fail. The failure is the function's declared error when it is
+    // one, and a panic otherwise.
+    try {
+      ExtTypesCustom.tryGetGuid(new Guid(""));
+      assert false : "an empty Guid should be rejected";
+    } catch (GuidException.TooShort e) {
+      // Expected
+    }
+    for (var rejected : List.of("unexpected", "panic")) {
+      try {
+        ExtTypesCustom.tryGetGuid(new Guid(rejected));
+        assert false : "Guid `" + rejected + "` should be rejected";
+      } catch (uniffi.ext_types_custom.InternalException e) {
+        // Expected
+      }
+    }
+    try {
+      ExtTypesCustom.getGuid(new Guid(""));
+      assert false : "an empty Guid should be rejected";
+    } catch (uniffi.ext_types_custom.InternalException e) {
+      // Expected
+    }
+
     var uot = new UniffiOneType("hello");
     assert ImportedTypesLib.getUniffiOneType(uot).equals(uot);
     assert ImportedTypesLib.getMaybeUniffiOneType(uot).equals(uot);
@@ -60,7 +90,15 @@ public class TestImportedTypes {
     assert ImportedTypesLib.getMaybeUniffiOneEnums(Stream.of(uoe, null).toList()).equals(Stream.of(uoe, null).toList());
 
     assert ct.ecd().sval().equals("ecd");
+    assert ct.ecnee() == ExternalCrateNonExhaustiveEnum.ONE;
+    assert ct.ecei() == ExternalCrateEnumInterface.WHATEVER;
+    assert ImportedTypesLib.getCombinedType(ct).equals(ct);
     assert ImportedTypesLib.getExternalCrateInterface("foo").value().equals("foo");
+
+    // A remote trait: declared by a crate that doesn't use UniFFI, implemented in Rust only.
+    var ect = ImportedTypesLib.getExternalCrateTrait();
+    assert ect.hello().equals("external crate trait says hello");
+    assert ImportedTypesLib.invokeExternalCrateTrait(ect).equals("external crate trait says hello");
 
     // Test external error types crossing crate boundaries (ExternalErrorHandler)
 

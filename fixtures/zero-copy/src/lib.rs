@@ -2,8 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-//! Borrowed `&[u8]` arguments, which cross the FFI as `ForeignBytes` (pointer + length) instead of
-//! being copied through a `RustBuffer`.
+//! Borrowed `&[u8]` and `&mut [u8]` arguments, which cross the FFI as `ForeignBytes` (pointer +
+//! length) instead of being copied through a `RustBuffer`.
 //!
 //! There is deliberately no async function here: one taking `&[u8]` does not compile, because
 //! `ForeignBytes` holds a `*const u8` so the generated future isn't `Send` and fails
@@ -41,6 +41,25 @@ fn concat_borrowed_and_owned(borrowed: &[u8], owned: Vec<u8>) -> Vec<u8> {
     [borrowed, &owned].concat()
 }
 
+/// Writes each byte's own index.
+#[uniffi::export]
+fn fill_bytes(data: &mut [u8]) {
+    data.iter_mut().enumerate().for_each(|(i, b)| *b = i as u8);
+}
+
+#[uniffi::export]
+fn increment_bytes(data: &mut [u8]) {
+    data.iter_mut().for_each(|b| *b = b.wrapping_add(1));
+}
+
+/// Both borrow kinds in one call. Copies as much of `src` as fits and returns that length.
+#[uniffi::export]
+fn copy_borrowed(src: &[u8], dst: &mut [u8]) -> u32 {
+    let len = src.len().min(dst.len());
+    dst[..len].copy_from_slice(&src[..len]);
+    len as u32
+}
+
 /// Lets the same borrowed-bytes call be made as a method, which reaches the FFI through Java's
 /// `callWithHandle` instead of calling it directly.
 #[derive(uniffi::Object)]
@@ -55,5 +74,9 @@ impl Checksummer {
 
     fn checksum_borrowed(&self, data: &[u8]) -> u64 {
         data.iter().map(|b| *b as u64).sum()
+    }
+
+    fn increment_bytes(&self, data: &mut [u8]) {
+        increment_bytes(data)
     }
 }

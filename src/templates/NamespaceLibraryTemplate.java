@@ -30,7 +30,7 @@ final class NamespaceLibrary {
         }
     }
 
-{%- if !config.omit_checksums() %}
+{%- if self.verifies_checksums() %}
     static void uniffiCheckApiChecksums() {
     {%- for (name, expected_checksum) in ci.iter_checksums() %}
         if (UniffiLib.{{ name }}() != ((short) {{ expected_checksum }})) {
@@ -188,7 +188,7 @@ final class UniffiLib {
     // are initialized (static fields are initialized in textual order in Java).
     static {
         NamespaceLibrary.uniffiCheckContractApiVersion();
-{%- if !config.omit_checksums() %}
+{%- if self.verifies_checksums() %}
         NamespaceLibrary.uniffiCheckApiChecksums();
 {%- endif %}
         {% if ci.contains_object_types() %}

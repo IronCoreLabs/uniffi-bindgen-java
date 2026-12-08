@@ -32,18 +32,6 @@ public final class UniffiRustCallStatus {
         java.lang.foreign.MemorySegment.copy(errorBuf, 0, seg, OFFSET_ERROR_BUF, RustBuffer.LAYOUT.byteSize());
     }
 
-    public static boolean isSuccess(java.lang.foreign.MemorySegment seg) {
-        return getCode(seg) == UNIFFI_CALL_SUCCESS;
-    }
-
-    public static boolean isError(java.lang.foreign.MemorySegment seg) {
-        return getCode(seg) == UNIFFI_CALL_ERROR;
-    }
-
-    public static boolean isPanic(java.lang.foreign.MemorySegment seg) {
-        return getCode(seg) == UNIFFI_CALL_UNEXPECTED_ERROR;
-    }
-
     /**
      * Allocate a new RustCallStatus in the given arena.
      */
@@ -153,7 +141,8 @@ package {{ config.package_name() }};
 // In practice we usually need to be synchronized to call this safely, so it doesn't
 // synchronize itself
 public final class UniffiHelpers {
-    // Thread-local reusable RustCallStatus to avoid allocation on the hot path
+    // Shared by every call a thread makes, nested ones included. Rust writes to it only on
+    // failure, so it must read as success going into a call: uniffiCheckCallStatus resets it.
     private static final ThreadLocal<java.lang.foreign.MemorySegment> REUSABLE_STATUS = ThreadLocal.withInitial(() ->
         java.lang.foreign.Arena.global().allocate(UniffiRustCallStatus.LAYOUT)
     );
@@ -179,7 +168,6 @@ public final class UniffiHelpers {
             UniffiRustCallStatusErrorHandler<E> errorHandler,
             UniffiRustCallFunction<U> callback) throws E {
         java.lang.foreign.MemorySegment status = REUSABLE_STATUS.get();
-        status.fill((byte) 0);
         U returnValue = callback.apply(RETURN_ALLOCATOR, status);
         uniffiCheckCallStatus(errorHandler, status);
         return returnValue;
@@ -190,7 +178,6 @@ public final class UniffiHelpers {
             UniffiRustCallStatusErrorHandler<E> errorHandler,
             UniffiRustCallVoidFunction callback) throws E {
         java.lang.foreign.MemorySegment status = REUSABLE_STATUS.get();
-        status.fill((byte) 0);
         callback.apply(RETURN_ALLOCATOR, status);
         uniffiCheckCallStatus(errorHandler, status);
     }
@@ -199,19 +186,24 @@ public final class UniffiHelpers {
     static <E extends java.lang.Exception> void uniffiCheckCallStatus(
             UniffiRustCallStatusErrorHandler<E> errorHandler,
             java.lang.foreign.MemorySegment status) throws E {
-        if (UniffiRustCallStatus.isSuccess(status)) {
+        byte code = UniffiRustCallStatus.getCode(status);
+        if (code == UniffiRustCallStatus.UNIFFI_CALL_SUCCESS) {
             return;
-        } else if (UniffiRustCallStatus.isError(status)) {
-            throw errorHandler.lift(UniffiRustCallStatus.getErrorBuf(status));
-        } else if (UniffiRustCallStatus.isPanic(status)) {
-            java.lang.foreign.MemorySegment errorBuf = UniffiRustCallStatus.getErrorBuf(status);
+        }
+        // Lifting the error frees its buffer with a Rust call of its own, which uses `status`.
+        java.lang.foreign.MemorySegment errorBuf = RETURN_ALLOCATOR.allocate(RustBuffer.LAYOUT);
+        java.lang.foreign.MemorySegment.copy(UniffiRustCallStatus.getErrorBuf(status), 0, errorBuf, 0, RustBuffer.LAYOUT.byteSize());
+        status.fill((byte) 0);
+        if (code == UniffiRustCallStatus.UNIFFI_CALL_ERROR) {
+            throw errorHandler.lift(errorBuf);
+        } else if (code == UniffiRustCallStatus.UNIFFI_CALL_UNEXPECTED_ERROR) {
             if (RustBuffer.getLen(errorBuf) > 0) {
                 throw new InternalException({{ Type::String.borrow()|lift_fn(config, ci) }}(errorBuf));
             } else {
                 throw new InternalException("Rust panic");
             }
         } else {
-            throw new InternalException("Unknown rust call status: " + UniffiRustCallStatus.getCode(status));
+            throw new InternalException("Unknown rust call status: " + code);
         }
     }
 
@@ -228,7 +220,6 @@ public final class UniffiHelpers {
             UniffiRustCallStatusErrorHandler<E> errorHandler,
             UniffiRustCall{{ suffix }}Function callback) throws E {
         java.lang.foreign.MemorySegment status = REUSABLE_STATUS.get();
-        status.fill((byte) 0);
         {{ prim }} returnValue = callback.apply(RETURN_ALLOCATOR, status);
         uniffiCheckCallStatus(errorHandler, status);
         return returnValue;
@@ -256,7 +247,8 @@ public final class UniffiHelpers {
     ) {
         try {
             writeReturn.accept(makeCall.get());
-        } catch (java.lang.Exception e) {
+        } catch (java.lang.Throwable e) {
+            // Throwable, not Exception: an upcall that throws terminates the JVM.
             UniffiRustCallStatus.setCode(callStatus, UniffiRustCallStatus.UNIFFI_CALL_UNEXPECTED_ERROR);
             UniffiRustCallStatus.setErrorBuf(callStatus, {{ Type::String.borrow()|lower_fn(config, ci) }}(uniffiStackTraceToString(e)));
         }
@@ -281,7 +273,7 @@ public final class UniffiHelpers {
     ) {
         try {
             writeReturn.accept(makeCall.call());
-        } catch (java.lang.Exception e) {
+        } catch (java.lang.Throwable e) {
             if (errorClazz.isAssignableFrom(e.getClass())) {
                 @SuppressWarnings("unchecked")
                 E castedE = (E) e;

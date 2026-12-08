@@ -1,3 +1,19 @@
+## 0.6.0
+
+- updated to UniFFI 0.33.0. MSRV is now `1.95.0`, the minimum UniFFI 0.33 is tested with.
+- added zero-copy `&mut [u8]` arguments. Rust writes in place into the caller's **direct** `java.nio.ByteBuffer`, between its position and limit, with no copy in either direction. A read-only buffer throws `IllegalArgumentException`, though `&[u8]` still accepts one. Synchronous foreign-to-Rust and argument position only, as for `&[u8]`.
+- added experimental generation from Rust sources, which needs no compiled library: `uniffi-bindgen-java generate --out-dir <dir> src:<crate-name>`. `--features`, `--all-features`, `--no-default-features` and `--target` choose what is parsed. Bindings generated this way don't check API checksums when the library loads, and take their namespace from the crate name even when `uniffi::setup_scaffolding!` is given a different one, so the default package and the class holding top-level functions can differ from those generated from the library.
+- fix a native memory leak on every Rust call that returned an error: the `RustBuffer` carrying the error back to Java was never freed.
+- fix a callback's failed Rust call being reported again by the call that invoked the callback. If a Java implementation of a Rust trait made a Rust call that failed with an interface used as an error, and made no other Rust call before returning, the enclosing call read that failure as its own and threw.
+- fix the JVM exiting when a Java implementation of a synchronous Rust trait method threw a `Throwable` that isn't an `Exception`, such as an `AssertionError` or `StackOverflowError`. It now reaches Rust as an unexpected callback error, as an unchecked `Exception` already did.
+- fix a window in which a Rust object could be freed while it was being passed as an argument. Once the generated code had read the object's handle nothing kept the Java object reachable, leaving the garbage collector and `Cleaner` free to drop the Rust object before the handle was cloned.
+- fix generated Java failing to compile when a Rust docstring contained `*/` or `\u`.
+
+### Breaking
+
+- the Rust library must be built with `uniffi` 0.33. Generated bindings check the UniFFI contract version, now 33, when the library loads, and refuse a library built with 0.32.
+- `UniffiRustCallStatus.isSuccess`, `isError` and `isPanic` are gone from the generated code. Compare `UniffiRustCallStatus.getCode` with the `UNIFFI_CALL_*` constants instead.
+
 ## 0.5.2
 
 - fix a narrow race in async cancellation. If `cancel()` on a `CompletableFuture` returned by an async function landed in the few instructions between the pipeline's `isCancelled()` check and its own `rust_future_free`, or between a wake and the re-poll it triggers, the Rust future was freed twice or polled after being freed. Seen once in CI as a glibc `tcache_thread_shutdown()` abort. `cancel()` now signals Rust with `rust_future_cancel` and the poll/complete pipeline is the only thing that frees. The Rust future is dropped once the in-flight poll's continuation fires, on whichever thread the executor runs that continuation on; with a pool that is an executor thread rather than the cancelling one. Cancelling with an executor that accepts a task and never runs it now leaks the Rust future, where before `cancel()` freed it inline; see the executor notes in the README.

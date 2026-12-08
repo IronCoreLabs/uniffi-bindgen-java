@@ -19,7 +19,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use uniffi_bindgen::{BindgenLoader, BindgenPaths, GlobalConfig};
+use uniffi_bindgen::{BindgenLoader, BindgenPaths, CargoMetadataOptions, GlobalConfig};
 use uniffi_bindgen_java::{GenerateOptions, generate};
 use uniffi_testing::UniFFITestHelper;
 
@@ -44,7 +44,7 @@ fn main() -> Result<()> {
     let out_dir = Utf8PathBuf::from(tmp_dir.to_string_lossy().to_string());
 
     let mut paths = BindgenPaths::default();
-    paths.add_cargo_metadata_layer(false)?;
+    paths.add_cargo_metadata_layer(CargoMetadataOptions::default())?;
     let loader = BindgenLoader::new(paths, GlobalConfig::default());
 
     generate(

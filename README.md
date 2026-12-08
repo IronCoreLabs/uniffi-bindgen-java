@@ -15,7 +15,7 @@ We highly reccommend you use [UniFFI's proc-macro definition](https://mozilla.gi
 
 ## Installation
 
-MSRV is `1.87.0`.
+MSRV is `1.95.0`.
 
 `cargo install uniffi-bindgen-java --git https://github.com/IronCoreLabs/uniffi-bindgen-java`
 
@@ -46,16 +46,20 @@ Generate Java bindings
 Usage:
 
 Arguments:
-  <SOURCE>  Path to the UDL file or compiled library (.so, .dll, .dylib, or .a)
+  <SOURCE>  Path to the UDL file or compiled library (.so, .dll, .dylib, or .a), or `src:<crate-name>` to read the interface from that crate's Rust sources without building it
 
 Options:
-  -o, --out-dir <OUT_DIR>   Directory in which to write generated files. Default is same folder as .udl file
-  -n, --no-format           Do not try to format the generated bindings
-  -c, --config <CONFIG>     Path to an optional uniffi global config file, with `[defaults]`, `[crates.<name>]` and/or `[crate-roots]` sections. Merged with each crate's `uniffi.toml`
-      --crate <CRATE_NAME>  When a library is passed as SOURCE, only generate bindings for this crate. When a UDL file is passed, use this as the crate name instead of attempting to locate and parse Cargo.toml
-      --metadata-no-deps    Whether we should exclude dependencies when running "cargo metadata". This will mean external types may not be resolved if they are implemented in crates outside of this workspace. This can be used in environments when all types are in the namespace and fetching all sub-dependencies causes obscure platform specific problems
-  -h, --help                Print help
-  -V, --version             Print version
+  -o, --out-dir <OUT_DIR>    Directory in which to write generated files. Default is same folder as .udl file. Required when SOURCE is `src:<crate-name>`
+  -n, --no-format            Do not try to format the generated bindings
+  -c, --config <CONFIG>      Path to an optional uniffi global config file, with `[defaults]`, `[crates.<name>]` and/or `[crate-roots]` sections. Merged with each crate's `uniffi.toml`
+      --crate <CRATE_NAME>   When a library is passed as SOURCE, only generate bindings for this crate. When a UDL file is passed, use this as the crate name instead of attempting to locate and parse Cargo.toml
+      --metadata-no-deps     Whether we should exclude dependencies when running "cargo metadata". This will mean external types may not be resolved if they are implemented in crates outside of this workspace. This can be used in environments when all types are in the namespace and fetching all sub-dependencies causes obscure platform specific problems
+  -f, --features <FEATURES>  Feature to enable when SOURCE is `src:<crate-name>`. Repeat or comma-separate for several
+      --all-features         Enable all features when SOURCE is `src:<crate-name>`
+      --no-default-features  Don't enable default features when SOURCE is `src:<crate-name>`
+      --target <TARGET>      Target triple whose `cfg` decides what is parsed when SOURCE is `src:<crate-name>`. Defaults to the host
+  -h, --help                 Print help
+  -V, --version              Print version
 ```
 
 As an example:
@@ -86,6 +90,15 @@ public class Arithmeticpm {
 ...
 
 ```
+
+Bindings can also be generated from a crate's Rust sources, with no library built first. UniFFI 0.33 marks this experimental. Pass `src:` followed by the Cargo package name, from somewhere `cargo metadata` can see that package:
+
+```
+> cd uniffi-rs
+> uniffi-bindgen-java generate --out-dir ./generated-java src:uniffi-example-arithmetic-procmacro
+```
+
+Bindings generated this way don't verify API checksums when the library loads. Their namespace is always the crate name: a name passed to `uniffi::setup_scaffolding!` isn't read, so for a crate that passes one, the default package and the class holding top-level functions differ from those generated from the library.
 
 ### Generate Scaffolding
 
@@ -234,7 +247,7 @@ scope).
 
 ## Notes
 
-- a Rust `&[u8]` argument is borrowed by Rust for the duration of the call rather than copied, and takes a **direct** `java.nio.ByteBuffer` (as in Kotlin) instead of `byte[]`. Build one with `ByteBuffer.allocateDirect(arr.length).put(arr).flip()`; a heap buffer throws `IllegalArgumentException`. Reuse the buffer across calls where you can, and don't let another thread write to it while a call is in flight. `Vec<u8>` is unaffected and still maps to `byte[]`.
+- a Rust `&[u8]` or `&mut [u8]` argument is borrowed by Rust for the duration of the call rather than copied, and takes a **direct** `java.nio.ByteBuffer` (as in Kotlin) instead of `byte[]`. Build one with `ByteBuffer.allocateDirect(arr.length).put(arr).flip()`; a heap buffer throws `IllegalArgumentException`. Rust sees the bytes between the buffer's position and limit, and neither is moved by the call. For `&mut [u8]` Rust writes into the buffer in place, so a read-only buffer throws `IllegalArgumentException` as well. Reuse the buffer across calls where you can, and don't let another thread use it while a call is in flight. `Vec<u8>` is unaffected and still maps to `byte[]`.
 - failures in CompletableFutures will cause them to `completeExceptionally`. The error that caused the failure can be checked with `e.getCause()`. When implementing an async Rust trait in Java, you'll need to `completeExceptionally` instead of throwing. See `TestFixtureFutures.java` for an example trait implementation with errors.
 - every async function and method has an overload taking a `java.util.concurrent.Executor`; the other overload uses `ForkJoinPool.commonPool()`. The first poll runs on the calling thread, before the method returns; the executor runs every re-poll and the completion of the returned `CompletableFuture`. Any executor that hands tasks to its own threads works: the common pool, `Executors.newFixedThreadPool`, `newCachedThreadPool`, `newSingleThreadExecutor`, or a virtual-thread executor. Rust invokes the continuation from inside `Waker::wake()`, so an executor that runs tasks on the submitting thread (such as `Runnable::run`) polls the future from within its own waker and deadlocks any future that holds a lock while waking. Cancelling the returned future signals Rust with `rust_future_cancel` and the poll/complete pipeline frees the Rust future once the in-flight poll's continuation fires, on whichever thread the executor runs that continuation on. Two consequences: an executor that accepts a task and never runs it (`ThreadPoolExecutor.DiscardPolicy`, or a queue drained by `shutdownNow()`) leaks the Rust future and everything it owns, and with an inline executor the free happens on the cancelling thread.
 - all primitives are signed in Java by default. Rust correctly interprets the a signed primitive value from Java as unsigned when told to. Callers of Uniffi functions need to be aware when making comparisons (`compareUnsigned`) or printing when a value is actually unsigned to code around footguns on this side.
@@ -248,7 +261,7 @@ scope).
 
 ## Testing
 
-We pull down the pinned examples directly from Uniffi (currently v0.32.0) and run Java tests using the generated bindings. Run `cargo t` to run all of them.
+We pull down the pinned examples directly from Uniffi (currently v0.33.0) and run Java tests using the generated bindings. Run `cargo t` to run all of them.
 
 Note that if you need additional toml entries for your test, you can put a `uniffi-extras.toml` as a sibling of the test and it will be read in addition to the base `uniffi.toml` for the example. See [CustomTypes](./tests/scripts/TestCustomTypes/) for an example. Settings in `uniffi-extras.toml` apply across all namespaces.
 
