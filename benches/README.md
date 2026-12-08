@@ -9,10 +9,18 @@ Rust toolchain and JDK 21+ - all provided by `nix develop`.
 ## Running
 
 ```bash
-cargo bench                                  # full suite
-cargo bench -- call-only                     # filter by name
-cargo bench -- --save-baseline before        # save a Criterion baseline
-cargo bench -- --load-baseline before        # compare against a saved baseline
+cargo bench                        # full suite
+cargo bench -- call-only           # only cases whose name contains "call-only"
+cargo bench -- java-rust errors    # several filters must all match
+```
+
+Criterion prints each case's change against the previous run in the same checkout. To compare other runs, such as two branches, capture the output of each and tabulate them:
+
+```bash
+cargo bench > before.txt
+cargo bench > after.txt            # on the other branch
+python3 benches/bench_compare.py "Before" before.txt "After" after.txt
+python3 benches/bench_compare.py --speedup "After" after.txt "Before" before.txt
 ```
 
 ## How It Works
@@ -28,8 +36,8 @@ Criterion runs inside the Rust fixture library. The Java side implements `TestCa
 
 ## Benchmark Groups
 
-- **function-calls** - Java calling Rust functions across 12 type categories
-- **callbacks** - Rust calling Java callback methods across the same 12 categories
+- **function-calls** - Java calling Rust functions, named `java-rust-<case>`
+- **callbacks** - Rust calling Java callback methods, named `rust-java-<case>`
 
 ## Results
 

@@ -6,8 +6,9 @@ Usage:
     python3 bench_compare.py --speedup "Faster" file1.txt "Slower" file2.txt
     nix shell nixpkgs#python3 -c python3 bench_compare.py ...
 
-The language prefix (e.g. "java-") is extracted from bench names and appended
-to the column title automatically.
+The language is taken from the bench names and appended to the column title
+automatically. Criterion names a case `<language>-rust-<case>` when foreign
+code calls Rust and `rust-<language>-<case>` when Rust calls back into it.
 
 With --speedup, exactly two columns are expected and the output is a speedup
 table showing how much faster the first column is vs the second (ratio > 1
@@ -31,7 +32,7 @@ def parse_bench_file(path):
     current_bench = None
     language = None
 
-    name_re = re.compile(r'^(\S+?)/(\w+?)-(\S+?)(?:\s+time:|\s*$)')
+    name_re = re.compile(r'^(?:(\w+)-rust|rust-(\w+))-(\S+?)(?:\s+time:|\s*$)')
     time_re = re.compile(r'time:\s+\[[\d.]+ \S+ ([\d.]+) (ns|µs|us|ms|s) [\d.]+ \S+\]')
 
     with open(path) as f:
@@ -40,8 +41,9 @@ def parse_bench_file(path):
 
             name_m = name_re.match(stripped)
             if name_m:
-                language = language or name_m.group(2)
-                current_bench = (name_m.group(1), name_m.group(3))
+                calling, called, bench = name_m.groups()
+                language = language or calling or called
+                current_bench = ("function-calls" if calling else "callbacks", bench)
 
             time_m = time_re.search(line)
             if time_m and current_bench:

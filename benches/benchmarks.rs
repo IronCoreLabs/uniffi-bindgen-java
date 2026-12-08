@@ -10,8 +10,7 @@
 //!
 //! Usage:
 //!   cargo bench
-//!   cargo bench -- --filter call-only    # filter benchmarks
-//!   cargo bench -- --save-baseline name  # save Criterion baseline
+//!   cargo bench -- call-only    # only cases whose name contains "call-only"
 
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
@@ -143,7 +142,7 @@ fn main() -> Result<()> {
         tmp_dir.to_string_lossy().to_string(),
     ]);
 
-    // Forward user args (filters, --save-baseline, etc.) to the Java process.
+    // Forward user args (name filters and the fixture's own flags) to the Java process.
     // cargo bench passes args as: [binary, filter..., --bench]
     // We prepend "--" so parse_for_run_benchmarks() can find the separator.
     let user_args: Vec<String> = env::args().skip(1).filter(|a| a != "--bench").collect();
