@@ -10,19 +10,36 @@
 //!
 //! Usage:
 //!   cargo bench
-//!   cargo bench -- call-only    # only cases whose name contains "call-only"
+//!   cargo bench -- call-only                       # only cases whose name contains "call-only"
+//!   cargo bench -- --save before                   # record the results as "before"
+//!   cargo bench -- --save after --compare before   # record as "after", tabulate against "before"
+//!   cargo bench -- --compare before,after          # tabulate saved runs without measuring
 
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
+use clap::Parser;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use uniffi_benchmarks::{Args, CriterionMeasurementTracker};
 use uniffi_bindgen::{BindgenLoader, BindgenPaths, CargoMetadataOptions, GlobalConfig};
 use uniffi_bindgen_java::{GenerateOptions, generate};
 use uniffi_testing::UniFFITestHelper;
 
 fn main() -> Result<()> {
+    let args = Args::parse();
+    let measurement_tracker = CriterionMeasurementTracker::new()?;
+
+    if let Some(name) = &args.delete_save {
+        measurement_tracker.delete_save(name)?;
+        return Ok(());
+    }
+    if args.has_compare() && !args.has_save_name() {
+        measurement_tracker.compare(&args.compare, args.compare_last, None)?;
+        return Ok(());
+    }
+
     let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let tmp_dir = PathBuf::from(std::env!("CARGO_TARGET_TMPDIR")).join("benchmarks");
 
@@ -167,6 +184,12 @@ fn main() -> Result<()> {
         .context("Failed to wait for `java`")?;
     if !status.success() {
         bail!("Benchmark run failed")
+    }
+
+    // The fixture wrote the save from inside the Java process.
+    if args.has_save_name() {
+        let save_name = args.calculate_save_name()?;
+        measurement_tracker.compare(&args.compare, args.compare_last, Some(&save_name))?;
     }
 
     Ok(())

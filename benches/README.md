@@ -14,13 +14,30 @@ cargo bench -- call-only           # only cases whose name contains "call-only"
 cargo bench -- java-rust errors    # several filters must all match
 ```
 
-Criterion prints each case's change against the previous run in the same checkout. To compare other runs, such as two branches, capture the output of each and tabulate them:
+Criterion prints each case's change against the previous run in the same checkout.
+
+### Comparing runs
+
+Save a run under a name, then tabulate saved runs side by side:
 
 ```bash
-cargo bench > before.txt
-cargo bench > after.txt            # on the other branch
-python3 benches/bench_compare.py "Before" before.txt "After" after.txt
-python3 benches/bench_compare.py --speedup "After" after.txt "Before" before.txt
+cargo bench -- --save before
+cargo bench -- --save after --compare before
+```
+
+- `--save NAME` records the run in `target/uniffi-bench/NAME.json` and prints it.
+- `--compare A,B` adds those saves as columns, each with its ratio to the first. Without `--save` it measures nothing and only prints.
+- `--compare-last N` does the same for the N most recent saves.
+- `--delete-save NAME` removes a save.
+
+Saved times are whole nanoseconds, so read cases faster than about 10 ns from Criterion's own output.
+
+`bench_compare.py` builds Markdown tables from captured output instead, which also works across machines and languages:
+
+```bash
+cargo bench > java.txt
+python3 benches/bench_compare.py "FFM" java.txt "Kotlin" kotlin.txt
+python3 benches/bench_compare.py --speedup "FFM" java.txt "Kotlin" kotlin.txt
 ```
 
 ## How It Works
