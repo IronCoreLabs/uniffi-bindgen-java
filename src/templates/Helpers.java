@@ -191,9 +191,15 @@ public final class UniffiHelpers {
             return;
         }
         // Lifting the error frees its buffer with a Rust call of its own, which uses `status`.
-        java.lang.foreign.MemorySegment errorBuf = RETURN_ALLOCATOR.allocate(RustBuffer.LAYOUT);
-        java.lang.foreign.MemorySegment.copy(UniffiRustCallStatus.getErrorBuf(status), 0, errorBuf, 0, RustBuffer.LAYOUT.byteSize());
-        status.fill((byte) 0);
+        // The reset runs even if the copy throws, so a later call on this thread never sees this
+        // call's failure.
+        java.lang.foreign.MemorySegment errorBuf;
+        try {
+            errorBuf = RETURN_ALLOCATOR.allocate(RustBuffer.LAYOUT);
+            java.lang.foreign.MemorySegment.copy(UniffiRustCallStatus.getErrorBuf(status), 0, errorBuf, 0, RustBuffer.LAYOUT.byteSize());
+        } finally {
+            status.fill((byte) 0);
+        }
         if (code == UniffiRustCallStatus.UNIFFI_CALL_ERROR) {
             throw errorHandler.lift(errorBuf);
         } else if (code == UniffiRustCallStatus.UNIFFI_CALL_UNEXPECTED_ERROR) {

@@ -125,7 +125,9 @@ package {{ config.package_name() }};
 // anyway so the compiler enforces the full set.
 //
 // Rust accesses the buffer directly, so no other thread may write to it while a call is in
-// flight, nor read it during a `&mut [u8]` call.
+// flight, nor read it during a `&mut [u8]` call. A `&mut [u8]` buffer also must not share
+// memory with any other buffer argument of the same call: nothing here checks, and Rust
+// treats two overlapping borrows as undefined behavior.
 public enum FfiConverterByRefBytes implements FfiConverter<java.nio.ByteBuffer, java.lang.foreign.MemorySegment> {
     INSTANCE;
 
