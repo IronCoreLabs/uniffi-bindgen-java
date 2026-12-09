@@ -1,0 +1,12 @@
+[package]
+name = "uniffi-fixture-call-status"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "uniffi_fixture_call_status"
+
+[dependencies]
+thiserror = "2"
+uniffi = { git = "https://github.com/mozilla/uniffi-rs.git", branch = "release-v0.33.x" }

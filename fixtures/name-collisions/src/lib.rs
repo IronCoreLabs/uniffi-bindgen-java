@@ -8,6 +8,9 @@
 //! them: a field named `buf`; callback-interface parameters named `call_status`,
 //! `uniffi_call_status`, `uniffi_handle`, `uniffi_out_return`, `uniffi_future_callback`,
 //! `uniffi_callback_data` or `uniffi_out_dropped_callback`.
+//!
+//! Also docstrings holding text that is syntax in the Javadoc comment they are rendered into.
+//! Compiling the bindings is their test.
 
 use std::sync::Arc;
 
@@ -103,6 +106,25 @@ async fn async_fn(
     format!(
         "{uniffi_executor}|{it}|{uniffi_result}|{future}|{callback}|{continuation_handle}|{allocator}|{status}"
     )
+}
+
+/// The comment close */ and the unicode escape prefix of C:\users, on a record.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Documented {
+    /// */ and C:\users on a field.
+    pub value: String,
+}
+
+/// */ and C:\users on a function.
+#[uniffi::export]
+fn roundtrip_documented(value: Documented) -> Documented {
+    value
+}
+
+/// */ and C:\users on an async function.
+#[uniffi::export]
+async fn roundtrip_documented_async(value: Documented) -> Documented {
+    value
 }
 
 #[derive(uniffi::Object)]

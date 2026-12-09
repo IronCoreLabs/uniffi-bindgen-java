@@ -12,6 +12,14 @@ public class TestZeroCopy {
         return buf;
     }
 
+    static byte[] contents(ByteBuffer buf) {
+        ByteBuffer whole = buf.duplicate();
+        whole.clear();
+        byte[] bytes = new byte[whole.capacity()];
+        whole.get(bytes);
+        return bytes;
+    }
+
     public static void main(String[] args) {
         byte[] bytes = new byte[]{1, 2, 3, 4, 5};
 
@@ -82,7 +90,58 @@ public class TestZeroCopy {
                 assert e.getMessage().contains("direct ByteBuffer") : "message should say what to do";
             }
             assert methodThrew : "heap ByteBuffer should be rejected from a method too";
+
+            ByteBuffer viaMethod = direct(new byte[]{1, 2, 3});
+            checksummer.incrementBytes(viaMethod);
+            assert java.util.Arrays.equals(contents(viaMethod), new byte[]{2, 3, 4})
+                : "a method should write in place too";
         }
+
+        // &mut [u8]: Rust writes into the caller's buffer in place.
+        ByteBuffer filled = ByteBuffer.allocateDirect(4);
+        ZeroCopy.fillBytes(filled);
+        assert java.util.Arrays.equals(contents(filled), new byte[]{0, 1, 2, 3})
+            : "fill should land in the caller's buffer";
+
+        ByteBuffer incremented = direct(new byte[]{1, 2, (byte) 255});
+        ZeroCopy.incrementBytes(incremented);
+        assert java.util.Arrays.equals(contents(incremented), new byte[]{2, 3, 0})
+            : "increment should land in the caller's buffer";
+
+        // Rust is lent [position, limit) only, and the call moves neither.
+        ByteBuffer window = direct(new byte[]{9, 9, 9, 9, 9});
+        window.position(2).limit(4);
+        ZeroCopy.fillBytes(window);
+        assert java.util.Arrays.equals(contents(window), new byte[]{9, 9, 0, 1, 9})
+            : "bytes outside the window should be untouched";
+        assert window.position() == 2 && window.limit() == 4 : "the call should not move position or limit";
+
+        ZeroCopy.fillBytes(ByteBuffer.allocateDirect(0));
+
+        ByteBuffer copied = ByteBuffer.allocateDirect(3);
+        assert ZeroCopy.copyBorrowed(direct(bytes), copied) == 3 : "copy should stop at the destination's length";
+        assert java.util.Arrays.equals(contents(copied), new byte[]{1, 2, 3})
+            : "shared and mutable borrows should keep their order";
+
+        // A read-only buffer can be read from, but not handed to Rust to write through.
+        ByteBuffer readOnly = direct(bytes).asReadOnlyBuffer();
+        assert ZeroCopy.checksumBorrowed(readOnly) == 15 : "a read-only buffer should be readable";
+        boolean readOnlyThrew = false;
+        try {
+            ZeroCopy.fillBytes(readOnly);
+        } catch (IllegalArgumentException e) {
+            readOnlyThrew = true;
+        }
+        assert readOnlyThrew : "a read-only ByteBuffer should be rejected for &mut [u8]";
+        assert java.util.Arrays.equals(contents(readOnly), bytes) : "the rejected buffer should be untouched";
+
+        boolean heapMutThrew = false;
+        try {
+            ZeroCopy.fillBytes(ByteBuffer.wrap(new byte[4]));
+        } catch (IllegalArgumentException e) {
+            heapMutThrew = true;
+        }
+        assert heapMutThrew : "a heap ByteBuffer should be rejected for &mut [u8]";
 
         // Larger payload, exercising the slab across many lowerings.
         byte[] big = new byte[64 * 1024];

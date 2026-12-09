@@ -9,10 +9,35 @@ Rust toolchain and JDK 21+ - all provided by `nix develop`.
 ## Running
 
 ```bash
-cargo bench                                  # full suite
-cargo bench -- call-only                     # filter by name
-cargo bench -- --save-baseline before        # save a Criterion baseline
-cargo bench -- --load-baseline before        # compare against a saved baseline
+cargo bench                        # full suite
+cargo bench -- call-only           # only cases whose name contains "call-only"
+cargo bench -- java-rust errors    # several filters must all match
+```
+
+Criterion prints each case's change against the previous run in the same checkout.
+
+### Comparing runs
+
+Save a run under a name, then tabulate saved runs side by side:
+
+```bash
+cargo bench -- --save before
+cargo bench -- --save after --compare before
+```
+
+- `--save NAME` records the run in `target/uniffi-bench/NAME.json` and prints it.
+- `--compare A,B` adds those saves as columns, each with its ratio to the first. Without `--save` it measures nothing and only prints.
+- `--compare-last N` does the same for the N most recent saves.
+- `--delete-save NAME` removes a save.
+
+Saved times are whole nanoseconds, so read cases faster than about 10 ns from Criterion's own output.
+
+`bench_compare.py` builds Markdown tables from captured output instead, which also works across machines and languages:
+
+```bash
+cargo bench > java.txt
+python3 benches/bench_compare.py "FFM" java.txt "Kotlin" kotlin.txt
+python3 benches/bench_compare.py --speedup "FFM" java.txt "Kotlin" kotlin.txt
 ```
 
 ## How It Works
@@ -28,8 +53,8 @@ Criterion runs inside the Rust fixture library. The Java side implements `TestCa
 
 ## Benchmark Groups
 
-- **function-calls** - Java calling Rust functions across 12 type categories
-- **callbacks** - Rust calling Java callback methods across the same 12 categories
+- **function-calls** - Java calling Rust functions, named `java-rust-<case>`
+- **callbacks** - Rust calling Java callback methods, named `rust-java-<case>`
 
 ## Results
 

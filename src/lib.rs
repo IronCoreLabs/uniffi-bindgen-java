@@ -1,10 +1,11 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Parser, Subcommand};
 use std::collections::HashMap;
 use std::fs;
 use uniffi_bindgen::{
-    BindgenLoader, BindgenPaths, Component, ComponentInterface, GlobalConfig, interface::rename,
+    BindgenLoader, BindgenPaths, CargoMetadataOptions, Component, ComponentInterface, GlobalConfig,
+    interface::rename,
 };
 
 mod gen_java;
@@ -12,7 +13,7 @@ use gen_java::Config;
 
 /// Options for generating Java bindings
 pub struct GenerateOptions {
-    /// Path to the source file (UDL or library)
+    /// A UDL file, a compiled library, or `src:<crate-name>` for that crate's Rust sources
     pub source: Utf8PathBuf,
     /// Directory to write generated files
     pub out_dir: Utf8PathBuf,
@@ -24,8 +25,8 @@ pub struct GenerateOptions {
 
 pub fn generate(loader: &BindgenLoader, options: &GenerateOptions) -> Result<()> {
     let metadata = loader.load_metadata(&options.source)?;
-    let cis = loader.load_cis(metadata)?;
-    let cdylib = loader.library_name(&options.source).map(|l| l.to_string());
+    let cis = loader.load_cis(&options.source, metadata)?;
+    let cdylib = loader.library_name(&options.source);
     let mut components =
         loader.load_components(cis, |ci, toml| parse_config(ci, toml, cdylib.clone()))?;
 
@@ -149,7 +150,7 @@ fn apply_renames_and_external_packages(components: &mut Vec<Component<Config>>) 
 
 fn create_bindgen_paths(
     global_config_path: Option<&Utf8Path>,
-    metadata_no_deps: bool,
+    cargo_metadata_options: CargoMetadataOptions,
 ) -> Result<(BindgenPaths, GlobalConfig)> {
     let mut paths = BindgenPaths::default();
 
@@ -168,7 +169,7 @@ fn create_bindgen_paths(
     };
 
     paths
-        .add_cargo_metadata_layer(metadata_no_deps)
+        .add_cargo_metadata_layer(cargo_metadata_options)
         .context("Failed to load cargo metadata")?;
 
     Ok((paths, global_config))
@@ -189,6 +190,7 @@ enum Commands {
     /// Generate Java bindings
     Generate {
         /// Directory in which to write generated files. Default is same folder as .udl file.
+        /// Required when SOURCE is `src:<crate-name>`.
         #[clap(long, short)]
         out_dir: Option<Utf8PathBuf>,
 
@@ -207,7 +209,9 @@ enum Commands {
         #[clap(long = "crate")]
         crate_name: Option<String>,
 
-        /// Path to the UDL file or compiled library (.so, .dll, .dylib, or .a)
+        /// Path to the UDL file or compiled library (.so, .dll, .dylib, or .a), or
+        /// `src:<crate-name>` to read the interface from that crate's Rust sources without
+        /// building it.
         source: Utf8PathBuf,
 
         /// Whether we should exclude dependencies when running "cargo metadata".
@@ -217,6 +221,24 @@ enum Commands {
         /// all sub-dependencies causes obscure platform specific problems.
         #[clap(long)]
         metadata_no_deps: bool,
+
+        /// Feature to enable when SOURCE is `src:<crate-name>`. Repeat or comma-separate for
+        /// several.
+        #[clap(long, short, value_delimiter = ',')]
+        features: Vec<String>,
+
+        /// Enable all features when SOURCE is `src:<crate-name>`.
+        #[clap(long)]
+        all_features: bool,
+
+        /// Don't enable default features when SOURCE is `src:<crate-name>`.
+        #[clap(long)]
+        no_default_features: bool,
+
+        /// Target triple whose `cfg` decides what is parsed when SOURCE is `src:<crate-name>`.
+        /// Defaults to the host.
+        #[clap(long)]
+        target: Option<String>,
     },
     /// Generate Rust scaffolding code
     Scaffolding {
@@ -248,16 +270,32 @@ pub fn run_main() -> Result<()> {
             crate_name,
             source,
             metadata_no_deps,
+            features,
+            all_features,
+            no_default_features,
+            target,
         } => {
-            let out_dir = out_dir.unwrap_or_else(|| {
-                source
+            let out_dir = match out_dir {
+                Some(out_dir) => out_dir,
+                None if source.as_str().starts_with("src:") => {
+                    bail!("--out-dir is required when SOURCE is `src:<crate-name>`")
+                }
+                None => source
                     .parent()
                     .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| Utf8PathBuf::from("."))
-            });
+                    .unwrap_or_else(|| Utf8PathBuf::from(".")),
+            };
 
-            let (paths, global_config) = create_bindgen_paths(config.as_deref(), metadata_no_deps)?;
-            let loader = BindgenLoader::new(paths, global_config);
+            let (paths, global_config) = create_bindgen_paths(
+                config.as_deref(),
+                CargoMetadataOptions {
+                    no_deps: metadata_no_deps,
+                    no_default_features,
+                    all_features,
+                    features,
+                },
+            )?;
+            let loader = BindgenLoader::new(paths, global_config).with_target(target);
 
             fs::create_dir_all(&out_dir)?;
 

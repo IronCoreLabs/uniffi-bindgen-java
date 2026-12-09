@@ -238,8 +238,10 @@ impl Config {
     // Get the package name for an external type
     pub fn external_type_package_name(&self, module_path: &str, namespace: &str) -> String {
         // config overrides are keyed by the crate name, default fallback is the namespace.
-        let crate_name = module_path.split("::").next().unwrap();
-        match self.external_packages.get(crate_name) {
+        match self
+            .external_packages
+            .get(uniffi_meta::crate_name(module_path))
+        {
             Some(name) => name.clone(),
             // unreachable in library mode - all deps are in our config with correct namespace.
             None => format!("uniffi.{namespace}"),
@@ -285,8 +287,8 @@ const RENDER_STACK_SIZE: usize = 32 * 1024 * 1024;
 
 /// `ForeignBytes` is a borrow that only survives one inbound call, so it works for arguments
 /// travelling foreign -> Rust and nowhere else. UniFFI nevertheless puts it in the vtable for a
-/// foreign-implemented method taking `&[u8]`, where it would arrive as a pointer the JVM never
-/// owned; fail the build rather than emit bindings that read it.
+/// foreign-implemented method taking `&[u8]` or `&mut [u8]`, where it would arrive as a pointer
+/// the JVM never owned; fail the build rather than emit bindings that read it.
 fn reject_borrowed_bytes_in_callbacks(ci: &ComponentInterface) -> Result<()> {
     let offenders = ci
         .callback_interface_definitions()
@@ -313,8 +315,9 @@ fn reject_borrowed_bytes_in_callbacks(ci: &ComponentInterface) -> Result<()> {
         Ok(())
     } else {
         anyhow::bail!(
-            "zero-copy `&[u8]` is only supported for arguments passed into Rust, but it appears on \
-             foreign-implemented method(s): {}. Use `Vec<u8>` for these arguments.",
+            "zero-copy `&[u8]` and `&mut [u8]` are only supported for arguments passed into Rust, \
+             but one appears on foreign-implemented method(s): {}. Use `Vec<u8>` for these \
+             arguments.",
             offenders.join("; ")
         )
     }
@@ -375,6 +378,10 @@ impl<'a> JavaWrapper<'a> {
             .map(|t| JavaCodeOracle.find(t))
             .filter_map(|ct| ct.initialization_fn())
             .collect()
+    }
+
+    pub fn verifies_checksums(&self) -> bool {
+        !(self.config.omit_checksums() || self.ci.skip_checksum_checks)
     }
 
     /// Get the namespace class name, avoiding collisions with type names.
@@ -1360,21 +1367,16 @@ mod filters {
         }
     }
 
-    /// Returns the [`ComponentInterface`] that owns `module_path`.
-    ///
-    /// If `module_path` belongs to the current crate, returns `ci` directly.
-    /// Otherwise looks up an external component interface by the full module
-    /// path first, then by the crate name (first `::` segment).
+    /// Returns the [`ComponentInterface`] that owns `module_path`: `ci` itself for its own crate,
+    /// otherwise the one loaded for the external crate.
     fn component_interface_for_module_path<'a>(
         ci: &'a ComponentInterface,
         module_path: &str,
     ) -> Option<&'a ComponentInterface> {
-        let crate_name = module_path.split("::").next().unwrap_or(module_path);
-        if crate_name == ci.crate_name() {
+        if uniffi_meta::crate_name(module_path) == ci.crate_name() {
             Some(ci)
         } else {
             ci.find_component_interface(module_path)
-                .or_else(|| ci.find_component_interface(crate_name))
         }
     }
 
@@ -1997,7 +1999,9 @@ taking an {@link java.util.concurrent.Executor} for the contract an executor mus
     by {@code shutdownNow()}, leaks the Rust future and everything it owns.";
 
     fn javadoc(body: &str, spaces: i32) -> String {
-        let middle = textwrap::indent(body, " * ");
+        // `*/` ends the comment, and javac decodes `\u` escapes inside comments too.
+        let escaped = body.replace("*/", "*&#47;").replace("\\u", "&#92;u");
+        let middle = textwrap::indent(&escaped, " * ");
         let wrapped = format!("/**\n{middle}\n */");
         let spaces = usize::try_from(spaces).unwrap_or_default();
         textwrap::indent(&wrapped, &" ".repeat(spaces))
@@ -2027,8 +2031,8 @@ taking an {@link java.util.concurrent.Executor} for the contract an executor mus
             .unwrap_or_else(|| codetype.type_label(ci, config))
     }
 
-    /// Java type for an argument being passed *to* Rust. A zero-copy `&[u8]` takes a direct
-    /// `java.nio.ByteBuffer`, the only Java type with a stable native address.
+    /// Java type for an argument being passed *to* Rust. A zero-copy `&[u8]` or `&mut [u8]` takes
+    /// a direct `java.nio.ByteBuffer`, the only Java type with a stable native address.
     #[askama::filter_fn]
     pub fn lower_type_name_for_arg(
         arg: &Argument,
@@ -2081,7 +2085,9 @@ taking an {@link java.util.concurrent.Executor} for the contract an executor mus
         config: &Config,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
-        if arg.is_borrowed_bytes() {
+        if arg.is_borrowed_bytes_mut() {
+            Ok("FfiConverterByRefBytes.INSTANCE.lowerMut".to_string())
+        } else if arg.is_borrowed_bytes() {
             Ok("FfiConverterByRefBytes.INSTANCE.lower".to_string())
         } else {
             Ok(format!(
@@ -2231,7 +2237,7 @@ mod tests {
     use uniffi_meta::{
         CallbackInterfaceMetadata, CustomTypeMetadata, EnumMetadata, EnumShape, FieldMetadata,
         FnMetadata, FnParamMetadata, LiteralMetadata, Metadata, MetadataGroup, MethodMetadata,
-        NamespaceMetadata, ObjectImpl, ObjectMetadata, ObjectTraitImplMetadata, Radix,
+        NamespaceMetadata, ObjectImpl, ObjectMetadata, ObjectTraitImplMetadata, PassBy, Radix,
         RecordMetadata, TraitKind, TraitMethodMetadata, Type, VariantMetadata,
     };
 
@@ -2446,7 +2452,7 @@ mod tests {
                     ty: Type::Sequence {
                         inner_type: Box::new(inner_type.clone()),
                     },
-                    by_ref: false,
+                    pass_by: PassBy::Value,
                     optional: false,
                     default: None,
                 }],
@@ -2524,7 +2530,7 @@ mod tests {
                 ty: Type::Box {
                     inner_type: Box::new(Type::String),
                 },
-                by_ref: false,
+                pass_by: PassBy::Value,
                 optional: false,
                 default: None,
             }],
@@ -2734,7 +2740,7 @@ mod tests {
                             inner_type: Box::new(Type::Int32),
                         }),
                     },
-                    by_ref: false,
+                    pass_by: PassBy::Value,
                     optional: false,
                     default: None,
                 },
@@ -2748,7 +2754,7 @@ mod tests {
                             inner_type: Box::new(Type::Float64),
                         }),
                     },
-                    by_ref: false,
+                    pass_by: PassBy::Value,
                     optional: false,
                     default: None,
                 },
@@ -2795,7 +2801,7 @@ mod tests {
         FnParamMetadata {
             name: name.to_string(),
             ty,
-            by_ref: false,
+            pass_by: PassBy::Value,
             optional: false,
             default: None,
         }
@@ -3462,7 +3468,7 @@ mod tests {
             inputs: vec![FnParamMetadata {
                 name: "input".to_string(),
                 ty: Type::String,
-                by_ref: false,
+                pass_by: PassBy::Value,
                 optional: false,
                 default: None,
             }],
@@ -3497,7 +3503,7 @@ mod tests {
                 FnParamMetadata {
                     name: "required".to_string(),
                     ty: Type::String,
-                    by_ref: false,
+                    pass_by: PassBy::Value,
                     optional: false,
                     default: None,
                 },
@@ -3506,7 +3512,7 @@ mod tests {
                     ty: Type::Optional {
                         inner_type: Box::new(Type::String),
                     },
-                    by_ref: false,
+                    pass_by: PassBy::Value,
                     optional: false,
                     default: None,
                 },
@@ -3683,7 +3689,7 @@ mod tests {
                 ty: Type::Optional {
                     inner_type: Box::new(Type::String),
                 },
-                by_ref: false,
+                pass_by: PassBy::Value,
                 optional: false,
                 default: None,
             }],
@@ -3909,21 +3915,21 @@ mod tests {
                 FnParamMetadata {
                     name: "s".to_string(),
                     ty: Type::String,
-                    by_ref: false,
+                    pass_by: PassBy::Value,
                     optional: false,
                     default: None,
                 },
                 FnParamMetadata {
                     name: "i".to_string(),
                     ty: Type::Int32,
-                    by_ref: false,
+                    pass_by: PassBy::Value,
                     optional: false,
                     default: None,
                 },
                 FnParamMetadata {
                     name: "b".to_string(),
                     ty: Type::Boolean,
-                    by_ref: false,
+                    pass_by: PassBy::Value,
                     optional: false,
                     default: None,
                 },
@@ -3957,7 +3963,7 @@ mod tests {
                         inner_type: Box::new(Type::Int32),
                     }),
                 },
-                by_ref: false,
+                pass_by: PassBy::Value,
                 optional: false,
                 default: None,
             }],
@@ -3990,7 +3996,7 @@ mod tests {
                         inner_type: Box::new(Type::String),
                     }),
                 },
-                by_ref: false,
+                pass_by: PassBy::Value,
                 optional: false,
                 default: None,
             }],
@@ -4017,48 +4023,51 @@ mod tests {
     fn borrowed_bytes_on_a_callback_method_is_rejected() {
         // Without this the vtable carries a ForeignBytes that Java has no way to lift, and the
         // generated bindings read a pointer they never owned.
-        let mut group = MetadataGroup {
-            namespace: NamespaceMetadata {
-                crate_name: "test".to_string(),
-                name: "test".to_string(),
-            },
-            namespace_docstring: None,
-            items: Default::default(),
-        };
-        group.add_item(Metadata::CallbackInterface(CallbackInterfaceMetadata {
-            module_path: "test".to_string(),
-            name: "Sink".to_string(),
-            docstring: None,
-        }));
-        group.add_item(Metadata::TraitMethod(TraitMethodMetadata {
-            orig_name: None,
-            module_path: "test".to_string(),
-            trait_name: "Sink".to_string(),
-            index: 0,
-            name: "write".to_string(),
-            is_async: false,
-            inputs: vec![FnParamMetadata {
-                name: "data".to_string(),
-                ty: Type::Bytes,
-                by_ref: true,
-                optional: false,
-                default: None,
-            }],
-            return_type: None,
-            throws: None,
-            takes_self_by_arc: false,
-            checksum: None,
-            docstring: None,
-        }));
+        for pass_by in [PassBy::ref_(), PassBy::MutRef] {
+            let mut group = MetadataGroup {
+                namespace: NamespaceMetadata {
+                    crate_name: "test".to_string(),
+                    name: "test".to_string(),
+                },
+                namespace_docstring: None,
+                items: Default::default(),
+            };
+            group.add_item(Metadata::CallbackInterface(CallbackInterfaceMetadata {
+                module_path: "test".to_string(),
+                name: "Sink".to_string(),
+                docstring: None,
+            }));
+            group.add_item(Metadata::TraitMethod(TraitMethodMetadata {
+                orig_name: None,
+                module_path: "test".to_string(),
+                trait_name: "Sink".to_string(),
+                index: 0,
+                name: "write".to_string(),
+                is_async: false,
+                inputs: vec![FnParamMetadata {
+                    name: "data".to_string(),
+                    ty: Type::Bytes,
+                    pass_by,
+                    optional: false,
+                    default: None,
+                }],
+                return_type: None,
+                throws: None,
+                takes_self_by_arc: false,
+                checksum: None,
+                docstring: None,
+            }));
 
-        let mut ci = ComponentInterface::from_metadata(group).unwrap();
-        ci.derive_ffi_funcs().unwrap();
+            let mut ci = ComponentInterface::from_metadata(group).unwrap();
+            ci.derive_ffi_funcs().unwrap();
 
-        let err = generate_bindings(&Config::default(), &ci)
-            .expect_err("borrowed bytes on a callback method should not generate");
-        let msg = err.to_string();
-        assert!(msg.contains("Sink.write"), "should name the method: {msg}");
-        assert!(msg.contains("data"), "should name the argument: {msg}");
+            let Err(err) = generate_bindings(&Config::default(), &ci) else {
+                panic!("{pass_by:?} bytes on a callback method should not generate");
+            };
+            let msg = err.to_string();
+            assert!(msg.contains("Sink.write"), "should name the method: {msg}");
+            assert!(msg.contains("data"), "should name the argument: {msg}");
+        }
     }
 
     #[test]
@@ -4086,7 +4095,7 @@ mod tests {
             inputs: vec![FnParamMetadata {
                 name: "value".to_string(),
                 ty: Type::Float64,
-                by_ref: false,
+                pass_by: PassBy::Value,
                 optional: false,
                 default: None,
             }],
@@ -4137,6 +4146,45 @@ mod tests {
                 .filter(|l| l.contains("class record"))
                 .collect::<Vec<_>>()
                 .join("\n")
+        );
+    }
+
+    #[test]
+    fn docstring_cannot_end_or_corrupt_its_comment() {
+        let mut group = MetadataGroup {
+            namespace: NamespaceMetadata {
+                crate_name: "test".to_string(),
+                name: "test".to_string(),
+            },
+            namespace_docstring: None,
+            items: Default::default(),
+        };
+        group.add_item(Metadata::Func(FnMetadata {
+            orig_name: None,
+            module_path: "test".to_string(),
+            name: "documented".to_string(),
+            is_async: false,
+            inputs: vec![],
+            return_type: None,
+            throws: None,
+            checksum: None,
+            docstring: Some("closes */ early, then C:\\users".to_string()),
+        }));
+        let ci = ComponentInterface::from_metadata(group).unwrap();
+
+        let bindings = generate_bindings(&Config::default(), &ci).unwrap();
+
+        assert!(
+            bindings.contains("early, then C:"),
+            "the docstring should still be rendered"
+        );
+        assert!(
+            !bindings.contains("closes */"),
+            "`*/` in a docstring would end the Javadoc comment"
+        );
+        assert!(
+            !bindings.contains("\\users"),
+            "`\\u` in a docstring is an invalid unicode escape to javac"
         );
     }
 }

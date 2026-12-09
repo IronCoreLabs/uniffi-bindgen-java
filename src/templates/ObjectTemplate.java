@@ -217,12 +217,18 @@ public class {{ impl_class_name }} implements AutoCloseable, {{ interface_name }
   }
 
   long uniffiCloneHandle() {
-    return UniffiHelpers.uniffiRustCall((_allocator, status) -> {
-      if (handle == 0L) {
-        throw new java.lang.NullPointerException();
-      }
-      return UniffiLib.{{ obj.ffi_object_clone().name() }}(handle, status);
-    });
+    try {
+      return UniffiHelpers.uniffiRustCall((_allocator, status) -> {
+        if (handle == 0L) {
+          throw new java.lang.NullPointerException();
+        }
+        return UniffiLib.{{ obj.ffi_object_clone().name() }}(handle, status);
+      });
+    } finally {
+      // Once `handle` is read nothing else keeps this object reachable, and the Cleaner would be
+      // free to drop the Rust object before the clone runs.
+      java.lang.ref.Reference.reachabilityFence(this);
+    }
   }
 
   {% for meth in obj.methods() -%}
@@ -245,11 +251,7 @@ public class {{ impl_class_name }}ErrorHandler implements UniffiRustCallStatusEr
     @Override
     public {{ impl_class_name }} lift(java.lang.foreign.MemorySegment error_buf) {
         // Due to some mismatches in the ffi converter mechanisms, errors are a RustBuffer.
-        var bb = RustBuffer.asByteBuffer(error_buf);
-        if (bb == null) {
-            throw new InternalException("?");
-        }
-        return {{ ffi_converter_instance }}.read(bb);
+        return {{ ffi_converter_instance }}.liftFromRustBuffer(error_buf);
     }
 }
 {% endif %}
