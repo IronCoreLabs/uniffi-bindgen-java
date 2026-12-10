@@ -29,3 +29,12 @@ BindingTrait = "JavaTrait"
 BindingObject = "JavaObject"
 "BindingObject.method" = "javaMethod"
 "BindingObject.method.arg" = "javaArg"
+
+# Exclusions use the Rust names, renames apply afterwards
+[bindings.java]
+exclude = [
+    "function_to_exclude",
+    "RenamedObject.new",
+    "RenamedObject.method_to_exclude",
+    "RecordToExclude",
+]

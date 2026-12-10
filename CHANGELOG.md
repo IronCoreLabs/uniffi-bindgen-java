@@ -1,3 +1,7 @@
+## 0.6.1
+
+- added the `exclude` config option, which leaves the listed types, functions, constructors and methods out of the generated bindings. See [the docs](https://mozilla.github.io/uniffi-rs/latest/renaming.html#excluding-items). Excluding a single method of a callback interface, or of a trait that Java can implement, fails generation, since Rust still calls it.
+
 ## 0.6.0
 
 - updated to UniFFI 0.33.0. MSRV is now `1.95.0`, the minimum UniFFI 0.33 is tested with.

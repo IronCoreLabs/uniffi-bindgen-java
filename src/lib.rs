@@ -30,6 +30,11 @@ pub fn generate(loader: &BindgenLoader, options: &GenerateOptions) -> Result<()>
     let mut components =
         loader.load_components(cis, |ci, toml| parse_config(ci, toml, cdylib.clone()))?;
 
+    // `exclude` is matched against names as they are before renaming
+    for c in components.iter_mut() {
+        c.config.apply_exclusions(&mut c.ci)?;
+    }
+
     // Apply renames and update external package mappings (must happen before derive_ffi_funcs)
     apply_renames_and_external_packages(&mut components);
 

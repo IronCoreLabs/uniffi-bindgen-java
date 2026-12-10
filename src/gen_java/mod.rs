@@ -192,6 +192,10 @@ pub struct Config {
     /// Uses dot notation: "OldRecord" = "NewRecord", "OldRecord.field" = "new_field"
     #[serde(default)]
     pub(super) rename: toml::Table,
+    /// Types, functions, constructors and methods to leave out of the bindings.
+    /// Uses dot notation: "Record", "function", "Object.new", "Object.method"
+    #[serde(default)]
+    exclude: Vec<String>,
 }
 
 impl Config {
@@ -210,6 +214,13 @@ impl Config {
     /// Whether to generate JSpecify `@NullMarked` and `@Nullable` annotations.
     pub fn nullness_annotations(&self) -> bool {
         self.nullness_annotations
+    }
+
+    /// Fails when `exclude` names a method of a callback interface or foreign-implementable trait.
+    pub(super) fn apply_exclusions(&self, ci: &mut ComponentInterface) -> Result<()> {
+        reject_excluded_vtable_methods(ci, &self.exclude)?;
+        uniffi_bindgen::interface::apply_exclusions(ci, &self.exclude);
+        Ok(())
     }
 }
 
@@ -285,21 +296,25 @@ impl CustomTypeConfig {
 /// an explicitly sized thread keeps that independent of whatever stack the caller happens to have.
 const RENDER_STACK_SIZE: usize = 32 * 1024 * 1024;
 
+/// Each method Java implements for Rust to call, with the name of its trait or callback interface.
+fn foreign_implemented_methods(ci: &ComponentInterface) -> impl Iterator<Item = (&str, &Method)> {
+    ci.callback_interface_definitions()
+        .iter()
+        .flat_map(|cbi| cbi.methods().into_iter().map(move |m| (cbi.name(), m)))
+        .chain(
+            ci.object_definitions()
+                .iter()
+                .filter(|obj| obj.has_callback_interface())
+                .flat_map(|obj| obj.methods().into_iter().map(move |m| (obj.name(), m))),
+        )
+}
+
 /// `ForeignBytes` is a borrow that only survives one inbound call, so it works for arguments
 /// travelling foreign -> Rust and nowhere else. UniFFI nevertheless puts it in the vtable for a
 /// foreign-implemented method taking `&[u8]` or `&mut [u8]`, where it would arrive as a pointer
 /// the JVM never owned; fail the build rather than emit bindings that read it.
 fn reject_borrowed_bytes_in_callbacks(ci: &ComponentInterface) -> Result<()> {
-    let offenders = ci
-        .callback_interface_definitions()
-        .iter()
-        .flat_map(|cbi| cbi.methods().into_iter().map(|m| (cbi.name(), m)))
-        .chain(
-            ci.object_definitions()
-                .iter()
-                .filter(|obj| obj.has_callback_interface())
-                .flat_map(|obj| obj.methods().into_iter().map(|m| (obj.name(), m))),
-        )
+    let offenders = foreign_implemented_methods(ci)
         .filter_map(|(owner, method)| {
             let args = method
                 .arguments()
@@ -319,6 +334,29 @@ fn reject_borrowed_bytes_in_callbacks(ci: &ComponentInterface) -> Result<()> {
              but one appears on foreign-implemented method(s): {}. Use `Vec<u8>` for these \
              arguments.",
             offenders.join("; ")
+        )
+    }
+}
+
+/// Rust reads a slot for every method from the vtable Java registers, and `apply_exclusions`
+/// would leave the excluded ones out of it.
+fn reject_excluded_vtable_methods(ci: &ComponentInterface, exclude: &[String]) -> Result<()> {
+    let offenders = exclude
+        .iter()
+        .filter(|entry| {
+            foreign_implemented_methods(ci)
+                .any(|(owner, method)| entry.split_once('.') == Some((owner, method.name())))
+        })
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+
+    if offenders.is_empty() {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "`exclude` can't remove a method that Java implements for Rust to call, but it \
+             lists: {}. Exclude the whole trait or callback interface instead.",
+            offenders.join(", ")
         )
     }
 }
@@ -425,7 +463,10 @@ fn render_type_helpers(config: &Config, ci: &ComponentInterface) -> Result<Strin
     let mut out = TypeRenderer { config, ci }
         .render()
         .context("failed to render shared type helpers")?;
-    for type_ in ci.iter_local_types() {
+    for type_ in ci
+        .iter_local_types()
+        .filter(|t| !wraps_excluded_type(ci, t))
+    {
         out.push_str(&render_one_type(type_, config, ci)?);
     }
     for type_ in ci.iter_external_types() {
@@ -447,6 +488,24 @@ fn render_type_helpers(config: &Config, ci: &ComponentInterface) -> Result<Strin
         );
     }
     Ok(out)
+}
+
+/// `apply_exclusions` drops an excluded type from the universe and leaves the `Option`s and
+/// collections of it behind.
+fn wraps_excluded_type(ci: &ComponentInterface, type_: &Type) -> bool {
+    // `ci.get_type` is keyed by pre-rename names, so it can't tell excluded from renamed.
+    type_.iter_nested_types().any(|t| {
+        !ci.is_external(t)
+            && match t {
+                Type::Record { name, .. } => ci.get_record_definition(name).is_none(),
+                Type::Enum { name, .. } => ci.get_enum_definition(name).is_none(),
+                Type::Object { name, .. } => ci.get_object_definition(name).is_none(),
+                Type::CallbackInterface { name, .. } => {
+                    ci.get_callback_interface_definition(name).is_none()
+                }
+                _ => false,
+            }
+    })
 }
 
 /// Whether `type_` appears anywhere in `ci` in a hashed position: as a `Set` element or `Map`
@@ -4185,6 +4244,151 @@ mod tests {
         assert!(
             !bindings.contains("\\users"),
             "`\\u` in a docstring is an invalid unicode escape to javac"
+        );
+    }
+
+    fn trait_method(trait_name: &str, index: u32, name: &str) -> TraitMethodMetadata {
+        TraitMethodMetadata {
+            orig_name: None,
+            module_path: "test".to_string(),
+            trait_name: trait_name.to_string(),
+            index,
+            name: name.to_string(),
+            is_async: false,
+            inputs: vec![],
+            return_type: None,
+            throws: None,
+            takes_self_by_arc: false,
+            checksum: None,
+            docstring: None,
+        }
+    }
+
+    fn trait_object(name: &str, kind: TraitKind) -> ObjectMetadata {
+        ObjectMetadata {
+            orig_name: None,
+            module_path: "test".to_string(),
+            name: name.to_string(),
+            remote: false,
+            imp: ObjectImpl::Trait(kind),
+            docstring: None,
+        }
+    }
+
+    #[test]
+    fn excluding_a_method_java_implements_is_rejected() {
+        // With a slot missing, Rust calls the wrong Java method or reads past the end of the
+        // vtable.
+        let mut group = test_group();
+        group.add_item(Metadata::CallbackInterface(CallbackInterfaceMetadata {
+            module_path: "test".to_string(),
+            name: "Sink".to_string(),
+            docstring: None,
+        }));
+        group.add_item(Metadata::Object(trait_object("Source", TraitKind::Both)));
+        group.add_item(Metadata::TraitMethod(trait_method("Sink", 0, "drain_now")));
+        group.add_item(Metadata::TraitMethod(trait_method(
+            "Source",
+            0,
+            "drain_now",
+        )));
+        let mut ci = ComponentInterface::from_metadata(group).unwrap();
+        let config: Config =
+            toml::from_str(r#"exclude = ["Sink.drain_now", "Source.drain_now"]"#).unwrap();
+
+        let Err(err) = config.apply_exclusions(&mut ci) else {
+            panic!("excluding a method Java implements should not generate");
+        };
+
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Sink.drain_now"),
+            "should name the callback interface method: {msg}"
+        );
+        assert!(
+            msg.contains("Source.drain_now"),
+            "should name the trait method: {msg}"
+        );
+    }
+
+    #[test]
+    fn excluding_a_method_of_a_rust_only_trait_removes_it() {
+        let mut group = test_group();
+        group.add_item(Metadata::Object(trait_object(
+            "Source",
+            TraitKind::RustOnly,
+        )));
+        group.add_item(Metadata::TraitMethod(trait_method(
+            "Source",
+            0,
+            "drain_now",
+        )));
+        group.add_item(Metadata::TraitMethod(trait_method(
+            "Source",
+            1,
+            "keep_open",
+        )));
+        let mut ci = ComponentInterface::from_metadata(group).unwrap();
+        let config: Config = toml::from_str(r#"exclude = ["Source.drain_now"]"#).unwrap();
+
+        config.apply_exclusions(&mut ci).unwrap();
+        ci.derive_ffi_funcs().unwrap();
+        let bindings = generate_bindings(&config, &ci).unwrap();
+
+        assert!(
+            !bindings.contains("drainNow"),
+            "the excluded method should not be generated"
+        );
+        assert!(
+            bindings.contains("keepOpen"),
+            "the other method should still be generated"
+        );
+    }
+
+    #[test]
+    fn excluded_type_leaves_no_converter_for_its_optional() {
+        // The converter for a leftover `Option<Hidden>` names a class that is no longer
+        // generated.
+        let mut group = test_group();
+        group.add_item(Metadata::Record(RecordMetadata {
+            orig_name: None,
+            module_path: "test".to_string(),
+            name: "Hidden".to_string(),
+            remote: false,
+            fields: vec![field("x", Type::Int32)],
+            docstring: None,
+        }));
+        group.add_item(Metadata::Func(FnMetadata {
+            orig_name: None,
+            module_path: "test".to_string(),
+            name: "find_hidden".to_string(),
+            is_async: false,
+            inputs: vec![],
+            return_type: Some(Type::Optional {
+                inner_type: Box::new(Type::Record {
+                    module_path: "test".to_string(),
+                    name: "Hidden".to_string(),
+                }),
+            }),
+            throws: None,
+            checksum: None,
+            docstring: None,
+        }));
+        let mut ci = ComponentInterface::from_metadata(group).unwrap();
+        let config: Config = toml::from_str(r#"exclude = ["Hidden", "find_hidden"]"#).unwrap();
+
+        config.apply_exclusions(&mut ci).unwrap();
+        ci.derive_ffi_funcs().unwrap();
+        let bindings = generate_bindings(&config, &ci).unwrap();
+
+        assert!(
+            !bindings.contains("Hidden"),
+            "an excluded type should not be referenced:\n{}",
+            bindings
+                .lines()
+                .filter(|l| l.contains("Hidden"))
+                .collect::<Vec<_>>()
+                .join("\n")
         );
     }
 }

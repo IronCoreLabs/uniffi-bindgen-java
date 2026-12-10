@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import java.util.Arrays;
+
 import uniffi.uniffi_fixture_rename.*;
 
 public class TestRename {
@@ -84,5 +86,27 @@ public class TestRename {
         JavaTrait javaTraitImpl = UniffiFixtureRename.createBindingTraitImpl(3);
         assert javaTraitImpl.javaTraitMethod(4) == 12 : "3 * 4 = 12";
 
+        //
+        // Test TOML-based exclusion ([bindings.java] exclude)
+        //
+
+        assert !hasMethod(UniffiFixtureRename.class, "functionToExclude") : "function_to_exclude should be excluded";
+        assert !hasMethod(RenamedObject.class, "methodToExclude") : "RenamedObject.method_to_exclude should be excluded";
+
+        // RenamedObject.new is the only constructor taking just an int
+        boolean hasPrimaryConstructor = Arrays.stream(RenamedObject.class.getConstructors())
+            .anyMatch(c -> Arrays.equals(c.getParameterTypes(), new Class<?>[] { int.class }));
+        assert !hasPrimaryConstructor : "RenamedObject.new should be excluded";
+
+        try {
+            Class.forName(RenamedObject.class.getPackageName() + ".RecordToExclude");
+            assert false : "RecordToExclude should be excluded";
+        } catch (ClassNotFoundException e) {
+            // Expected
+        }
+    }
+
+    private static boolean hasMethod(Class<?> cls, String name) {
+        return Arrays.stream(cls.getMethods()).anyMatch(m -> m.getName().equals(name));
     }
 }
