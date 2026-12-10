@@ -146,6 +146,7 @@ The generated Java can be configured using a `uniffi.toml` configuration file.
 | `custom_types` | | A map which controls how custom types are exposed to Java. See the [custom types section of the UniFFI manual](https://mozilla.github.io/uniffi-rs/latest/udl/custom_types.html#custom-types-in-the-bindings-code) |
 | `external_packages` | | A map of packages to be used for the specified external crates. The key is the Rust crate name, the value is the Java package which will be used referring to types in that crate. See the [external types section of the manual](https://mozilla.github.io/uniffi-rs/latest/udl/ext_types_external.html#kotlin) |
 | `rename` | | A map to rename types, functions, methods, and their members in the generated Java bindings. See the [renaming section](https://mozilla.github.io/uniffi-rs/latest/renaming.html). |
+| `exclude` | | A list of types, functions, constructors and methods to leave out of the generated Java bindings. See [Excluding items](#excluding-items). |
 | `nullness_annotations` | `false` | Generate [JSpecify](https://jspecify.dev/) nullness annotations. Rust `Option<T>` maps to `@Nullable T`; all other types are non-null by default via `@NullMarked`. Requires `org.jspecify:jspecify` on the compile classpath. See [Nullness Annotations](#nullness-annotations). |
 | `android` | `false` | Generate [PanamaPort](https://github.com/vova7878/PanamaPort)-compatible code for Android. Replaces `java.lang.foreign.*` with `com.v7878.foreign.*` and `java.lang.invoke.VarHandle` with `com.v7878.invoke.VarHandle`. Requires PanamaPort `io.github.vova7878.panama:Core` as a runtime dependency and Android API 26+. |
 | `omit_checksums` | `false` | Whether to omit checking the library checksums as the library is initialized. Changing this will shoot yourself in the foot if you mixup your build pipeline in any way, but might speed up initialization. |
@@ -175,6 +176,23 @@ lower = "{}.toString()"
 # This specifies that external types from the crate `rust-crate-name` will be referred by by the package `"java.package.name`.
 rust-crate-name = "java.package.name"
 ```
+
+#### Excluding items
+
+```
+[bindings.java]
+exclude = [
+    # A type
+    "MyRecord",
+    # A function
+    "my_function",
+    # A constructor or method
+    "MyObject.new",
+    "MyObject.method",
+]
+```
+
+Entries use the Rust names, as they are before `rename` applies. Anything that uses an excluded type has to be excluded as well, or the generated Java won't compile. A single method of a callback interface, or of a trait that Java can implement, can't be excluded: Rust still calls it, so generation fails. See the [excluding items section of the UniFFI manual](https://mozilla.github.io/uniffi-rs/latest/renaming.html#excluding-items).
 
 ## Library Loading
 
