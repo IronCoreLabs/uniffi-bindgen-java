@@ -6,7 +6,7 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Borrow,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
 };
 use uniffi_bindgen::{interface::*, to_askama_error};
 
@@ -411,11 +411,28 @@ impl<'a> JavaWrapper<'a> {
     }
 
     pub fn initialization_fns(&self) -> Vec<String> {
-        self.ci
+        let local = self
+            .ci
             .iter_local_types()
             .map(|t| JavaCodeOracle.find(t))
-            .filter_map(|ct| ct.initialization_fn())
-            .collect()
+            .filter_map(|ct| ct.initialization_fn());
+
+        // Also initialize the package of any external type we use, so that the vtables of its
+        // callback interfaces are registered (mozilla/uniffi-rs#2343).
+        let external = self
+            .ci
+            .iter_external_types()
+            .filter_map(|t| t.module_path())
+            .map(|module_path| {
+                let namespace = self.ci.namespace_for_module_path(module_path).unwrap();
+                let package = self
+                    .config
+                    .external_type_package_name(module_path, namespace);
+                format!("{package}.UniffiInitializer.ensureInitialized")
+            })
+            // Collect into a btree set to de-dup and order
+            .collect::<BTreeSet<_>>();
+        local.chain(external).collect()
     }
 
     pub fn verifies_checksums(&self) -> bool {

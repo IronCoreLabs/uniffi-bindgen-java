@@ -202,7 +202,7 @@ By default, the generated code uses `System.loadLibrary()` to find the native li
 java -Duniffi.component.<namespace>.libraryOverride=/path/to/libmylib.so ...
 ```
 
-Where `<namespace>` is the UniFFI namespace of your component (e.g., `arithmetic`). When the override is an absolute path, the generated code uses `System.load()` instead of `System.loadLibrary()`, bypassing `java.library.path` entirely.
+Where `<namespace>` is the UniFFI namespace of your component (e.g., `arithmetic`). If your component uses types from other UniFFI crates, set the property for each of their namespaces too. When the override is an absolute path, the generated code uses `System.load()` instead of `System.loadLibrary()`, bypassing `java.library.path` entirely.
 
 You can also pass a plain library name as the override, in which case it behaves like `System.loadLibrary()` and still requires the library to be on `java.library.path`.
 

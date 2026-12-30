@@ -145,6 +145,9 @@ final class UniffiLib {
         SYMBOLS = NamespaceLibrary.loadLibrary();
     }
 
+    // Empty, because calling any static method runs the static initializers.
+    static void ensureInitialized() {}
+
     private static java.lang.invoke.MethodHandle findDowncallHandle(String name, java.lang.foreign.FunctionDescriptor descriptor) {
         return SYMBOLS.find(name)
             .map(s -> LINKER.downcallHandle(s, descriptor))
@@ -211,7 +214,7 @@ public final class UniffiInitializer {
      * Force initialization of the native library.
      */
     public static void ensureInitialized() {
-        // Force UniffiLib class to load (runs integrity checks and initialization functions)
-        Class<?> ignored = UniffiLib.class;
+        // Force UniffiLib class to initialize (runs integrity checks and initialization functions)
+        UniffiLib.ensureInitialized();
     }
 }

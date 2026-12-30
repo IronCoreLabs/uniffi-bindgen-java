@@ -13,6 +13,10 @@ import java.util.stream.Stream;
 
 public class TestImportedTypes {
   public static void main(String[] args) throws Exception {
+    // This has to stay the first call: nothing else may have loaded uniffi_one before a trait from
+    // it, implemented in Java, is passed to this crate.
+    assert ImportedTypesLib.invokeUniffiOneTrait(() -> "Hello from Java").equals("Hello from Java");
+
     var ct = ImportedTypesLib.getCombinedType(null);
     assert ct.uot().sval().equals("hello");
     assert ct.guid().equals(new Guid("a-guid"));
