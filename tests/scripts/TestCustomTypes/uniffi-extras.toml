@@ -9,3 +9,10 @@ imports = ["java.net.URI", "java.net.URL"]
 # Functions to convert between strings and URLs
 into_custom = "new URI({}).toURL()"
 from_custom = "{}.toString()"
+
+[bindings.java.custom_types.TimeIntervalMs]
+type_name = "Instant"
+imports = ["java.time.Instant"]
+# Functions to convert between milliseconds and Instants
+lift = "Instant.ofEpochMilli({})"
+lower = "{}.toEpochMilli()"
