@@ -1,6 +1,5 @@
 {%- import "macros.java" as java %}
 {%- let package_name = config.package_name() %}
-{%- let ffi_type_name=builtin|ffi_type|ref|ffi_type_name(config, ci) %}
 {%- let ffi_type_name_boxed=builtin|ffi_type_name_boxed %}
 {%- match config.custom_types.get(name.as_str())  %}
 {%- when None %}
@@ -92,7 +91,7 @@ import {{ import_name }};
 {%- else %}
 {%- endmatch %}
 // FFI converter with custom code.
-public enum {{ ffi_converter_name }} implements FfiConverter<{{ type_name }}, {{ ffi_type_name }}> {
+public enum {{ ffi_converter_name }} implements FfiConverter<{{ type_name }}, {{ ffi_type_name_boxed }}> {
     INSTANCE;
     @Override
     public {{ type_name }} lift({{ ffi_type_name_boxed }} value) {
